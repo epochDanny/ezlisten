@@ -61,7 +61,8 @@ export default function FilterSettingsScreen() {
       ))}
       <Text style={[styles.sectionTitle, { marginTop: 24 }]}>Behavior</Text>
       <Text style={styles.help}>
-        How to handle moments that match an enabled category.
+        Default behavior saved to your preferences. Backend tags decide the
+        exact action during playback.
       </Text>
       <View style={styles.actions}>
         {ACTIONS.map((a) => (

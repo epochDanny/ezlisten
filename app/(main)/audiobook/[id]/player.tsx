@@ -1,8 +1,7 @@
 import Slider from '@react-native-community/slider';
 import { useLocalSearchParams } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import TrackPlayer, { State, usePlaybackState, useProgress } from 'react-native-track-player';
 
 import { getFilterTagsForAudiobook } from '../../../../data/mockAudiobooks';
 import { colors } from '../../../../constants/theme';
@@ -11,6 +10,7 @@ import { useAudiobook } from '../../../../hooks/useAudiobook';
 import { apiFetch, getApiBaseUrl } from '../../../../lib/api';
 import { putPlayback } from '../../../../lib/authApi';
 import { normalizeFilterTagRow } from '../../../../lib/normalizeAudiobook';
+import { createAudioProviderForBook } from '../../../../services/audioProviders';
 import { useAppStore } from '../../../../stores/useAppStore';
 import type { MockFilterTag } from '../../../../types/models';
 
@@ -29,13 +29,35 @@ export default function PlayerScreen() {
   const setPlaybackPositionMs = useAppStore((s) => s.setPlaybackPositionMs);
   const enabledCategories = useAppStore((s) => s.enabledCategories);
   const filterAction = useAppStore((s) => s.filterAction);
+  const audioProvider = useMemo(
+    () => (book ? createAudioProviderForBook(book) : null),
+    [book],
+  );
 
   const [tags, setTags] = useState<MockFilterTag[]>(() =>
     id ? getFilterTagsForAudiobook(id) : [],
   );
 
-  const { position, duration } = useProgress(500);
-  const playback = usePlaybackState();
+  const [positionMs, setPositionMs] = useState(0);
+  const [durationMs, setDurationMs] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [debugLines, setDebugLines] = useState<string[]>([]);
+  const lastLoggedDurationRef = useRef<number | null>(null);
+  const position = positionMs / 1000;
+  const duration = durationMs / 1000;
+
+  const logPlayback = useCallback(
+    (message: string, details?: Record<string, unknown>) => {
+      if (!__DEV__) return;
+      const timestamp = new Date().toLocaleTimeString();
+      const suffix = details ? ` ${JSON.stringify(details)}` : '';
+      const line = `${timestamp} ${message}${suffix}`;
+      console.log(`[ezlisten:player] ${message}`, details ?? '');
+      setDebugLines((current) => [line, ...current].slice(0, 8));
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!id) return;
@@ -60,49 +82,125 @@ export default function PlayerScreen() {
     };
   }, [id, token]);
 
-  usePlaybackFilters(position * 1000, {
+  usePlaybackFilters(positionMs, {
     enabledCategories,
-    filterAction,
     tags,
+    audioProvider,
+    isPlaying,
   });
 
   useEffect(() => {
-    if (!book) return;
+    if (!book || !audioProvider) return;
+    let cancelled = false;
+
     void (async () => {
-      await TrackPlayer.reset();
-      await TrackPlayer.add({
-        id: book.id,
-        url: book.audioUrl,
-        title: book.title,
-        artist: book.author,
-        artwork: book.coverImageUrl,
-      });
-      const resume = useAppStore.getState().playbackPositionMs;
-      if (resume > 0) {
-        await TrackPlayer.seekTo(resume / 1000);
+      try {
+        setPlaybackError(null);
+        logPlayback('load start', {
+          id: book.id,
+          url: book.audioUrl,
+          provider: audioProvider.constructor.name,
+        });
+        await audioProvider.loadBook(book.id);
+        logPlayback('load complete');
+        const resume = useAppStore.getState().playbackPositionMs;
+        if (resume > 0) {
+          logPlayback('resume seek', { resume });
+          await audioProvider.seekTo(resume);
+        }
+        if (audioProvider.supportsDirectPlayback) {
+          await audioProvider.play();
+          logPlayback('auto play');
+          if (!cancelled) setIsPlaying(true);
+        }
+
+        const [nextPosition, nextDuration] = await Promise.all([
+          audioProvider.getPosition(),
+          audioProvider.getDuration(),
+        ]);
+        logPlayback('initial status', {
+          positionMs: nextPosition,
+          durationMs: nextDuration,
+        });
+        if (!cancelled) {
+          setPositionMs(nextPosition);
+          setDurationMs(nextDuration);
+        }
+      } catch (e) {
+        const message = e instanceof Error ? e.message : 'Unknown playback error';
+        console.error('[ezlisten:player] load failed', e);
+        logPlayback('load failed', { message });
+        if (!cancelled) {
+          setPlaybackError(message);
+          setIsPlaying(false);
+        }
       }
-      await TrackPlayer.play();
     })();
+
     return () => {
-      void TrackPlayer.reset();
-      void TrackPlayer.setVolume(1);
+      cancelled = true;
+      setIsPlaying(false);
+      void audioProvider.pause();
+      void audioProvider.setVolume(1);
     };
-  }, [book?.id, book?.audioUrl]);
+  }, [audioProvider, book, logPlayback]);
 
   useEffect(() => {
-    setPlaybackPositionMs(Math.round(position * 1000));
-  }, [position, setPlaybackPositionMs]);
+    if (!audioProvider) return;
+    let cancelled = false;
+
+    const refresh = () => {
+      void (async () => {
+        try {
+          const [nextPosition, nextDuration, nextIsPlaying] = await Promise.all([
+            audioProvider.getPosition(),
+            audioProvider.getDuration(),
+            audioProvider.isPlaying(),
+          ]);
+          if (!cancelled) {
+            setPositionMs(nextPosition);
+            setDurationMs(nextDuration);
+            setIsPlaying(nextIsPlaying);
+            if (lastLoggedDurationRef.current !== nextDuration) {
+              lastLoggedDurationRef.current = nextDuration;
+              logPlayback('duration update', {
+                positionMs: nextPosition,
+                durationMs: nextDuration,
+                isPlaying: nextIsPlaying,
+              });
+            }
+          }
+        } catch (e) {
+          if (__DEV__) {
+            console.log('[ezlisten:player] refresh skipped', e);
+          }
+          // The provider may not be loaded yet during the initial render.
+        }
+      })();
+    };
+
+    refresh();
+    const interval = setInterval(refresh, 500);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [audioProvider, logPlayback]);
+
+  useEffect(() => {
+    setPlaybackPositionMs(positionMs);
+  }, [positionMs, setPlaybackPositionMs]);
 
   useEffect(() => {
     if (!id || !getApiBaseUrl() || !token) return;
     const t = setTimeout(() => {
       void putPlayback(token, id, {
-        currentPositionMs: Math.round(position * 1000),
+        currentPositionMs: positionMs,
         selectedFilters: { enabledCategories, filterAction },
       });
     }, 1500);
     return () => clearTimeout(t);
-  }, [position, id, token, enabledCategories, filterAction]);
+  }, [positionMs, id, token, enabledCategories, filterAction]);
 
   if (loading || !book) {
     return (
@@ -128,14 +226,20 @@ export default function PlayerScreen() {
         minimumTrackTintColor={colors.accent}
         maximumTrackTintColor={colors.border}
         thumbTintColor={colors.text}
-        onSlidingComplete={(v) => void TrackPlayer.seekTo(v)}
+        onSlidingComplete={(v) => {
+          const nextPosition = Math.round(v * 1000);
+          setPositionMs(nextPosition);
+          void audioProvider?.seekTo(nextPosition);
+        }}
       />
       <View style={styles.controls}>
         <Pressable
           style={styles.controlBtn}
           onPress={async () => {
-            const p = await TrackPlayer.getPosition();
-            await TrackPlayer.seekTo(Math.max(0, p - 15));
+            if (!audioProvider) return;
+            const p = await audioProvider.getPosition();
+            logPlayback('skip back', { fromMs: p, toMs: Math.max(0, p - 15_000) });
+            await audioProvider.seekTo(Math.max(0, p - 15_000));
           }}
         >
           <Text style={styles.controlLabel}>-15s</Text>
@@ -143,20 +247,28 @@ export default function PlayerScreen() {
         <Pressable
           style={styles.play}
           onPress={() => {
-            if (playback.state === State.Playing) void TrackPlayer.pause();
-            else void TrackPlayer.play();
+            if (!audioProvider) return;
+            if (isPlaying) {
+              setIsPlaying(false);
+              logPlayback('pause tap');
+              void audioProvider.pause();
+            } else {
+              setIsPlaying(true);
+              logPlayback('play tap');
+              void audioProvider.play();
+            }
           }}
         >
-          <Text style={styles.playLabel}>
-            {playback.state === State.Playing ? 'Pause' : 'Play'}
-          </Text>
+          <Text style={styles.playLabel}>{isPlaying ? 'Pause' : 'Play'}</Text>
         </Pressable>
         <Pressable
           style={styles.controlBtn}
           onPress={async () => {
-            const p = await TrackPlayer.getPosition();
-            const d = await TrackPlayer.getDuration();
-            await TrackPlayer.seekTo(Math.min(d, p + 30));
+            if (!audioProvider) return;
+            const p = await audioProvider.getPosition();
+            const next = Math.min(duration * 1000, p + 30_000);
+            logPlayback('skip forward', { fromMs: p, toMs: next });
+            await audioProvider.seekTo(next);
           }}
         >
           <Text style={styles.controlLabel}>+30s</Text>
@@ -166,6 +278,24 @@ export default function PlayerScreen() {
         Filters: {filterAction} · categories respect Filter settings. Demo tags
         target a ~15s sample MP3.
       </Text>
+      {__DEV__ ? (
+        <View style={styles.debugPanel}>
+          <Text style={styles.debugTitle}>Playback logs</Text>
+          <Text style={styles.debugLine}>URL: {book.audioUrl}</Text>
+          <Text style={styles.debugLine}>
+            State: {isPlaying ? 'playing' : 'paused'} · {positionMs}ms /{' '}
+            {durationMs}ms
+          </Text>
+          {playbackError ? (
+            <Text style={styles.debugError}>Error: {playbackError}</Text>
+          ) : null}
+          {debugLines.map((line) => (
+            <Text key={line} style={styles.debugLine}>
+              {line}
+            </Text>
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -228,4 +358,16 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 16,
   },
+  debugPanel: {
+    marginTop: 12,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    gap: 4,
+  },
+  debugTitle: { color: colors.text, fontSize: 13, fontWeight: '700' },
+  debugLine: { color: colors.muted, fontSize: 11, lineHeight: 15 },
+  debugError: { color: colors.danger, fontSize: 11, lineHeight: 15 },
 });

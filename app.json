@@ -28,14 +28,7 @@
       "package": "com.ezlisten.app"
     },
     "plugins": [
-      "expo-router",
-      "expo-dev-client",
-      [
-        "react-native-track-player",
-        {
-          "androidSessionActivity": ".MainActivity"
-        }
-      ]
+      "expo-router"
     ],
     "experiments": {
       "typedRoutes": true

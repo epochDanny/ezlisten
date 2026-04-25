@@ -3,15 +3,16 @@ import { useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  ScrollView,
   Pressable,
   StyleSheet,
   Text,
   TextInput,
-  View,
 } from 'react-native';
 
+import { DevApiSettings } from '../../components/DevApiSettings';
 import { colors } from '../../constants/theme';
-import { getApiBaseUrl } from '../../lib/api';
+import { getApiBaseUrl, getApiConnectionHelp } from '../../lib/api';
 import { loginRequest, registerRequest } from '../../lib/authApi';
 import { useAppStore } from '../../stores/useAppStore';
 
@@ -27,7 +28,7 @@ export default function RegisterScreen() {
     if (!base) {
       Alert.alert(
         'Backend URL required',
-        'Set EXPO_PUBLIC_API_URL in your environment (e.g. http://YOUR_IP:3000) to create an account.',
+        'Enter your computer backend URL below, for example http://10.0.0.99:3000.',
       );
       return;
     }
@@ -40,7 +41,7 @@ export default function RegisterScreen() {
     } catch (e) {
       Alert.alert(
         'Registration failed',
-        e instanceof Error ? e.message : 'Unknown error',
+        `${e instanceof Error ? e.message : 'Unknown error'}\n\n${getApiConnectionHelp()}`,
       );
     } finally {
       setLoading(false);
@@ -48,7 +49,11 @@ export default function RegisterScreen() {
   };
 
   return (
-    <View style={styles.container}>
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={styles.container}
+      keyboardShouldPersistTaps="handled"
+    >
       <Text style={styles.lead}>
         Accounts are stored on your ezlisten backend. Use a strong password.
       </Text>
@@ -83,14 +88,15 @@ export default function RegisterScreen() {
       <Link href="/login" style={styles.link}>
         <Text style={styles.linkText}>Already have an account? Sign in</Text>
       </Link>
-    </View>
+      <DevApiSettings />
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.bg },
   container: {
-    flex: 1,
-    backgroundColor: colors.bg,
+    flexGrow: 1,
     padding: 24,
     gap: 12,
     justifyContent: 'center',

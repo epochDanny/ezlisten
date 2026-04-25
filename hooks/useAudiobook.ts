@@ -31,6 +31,14 @@ export function useAudiobook(id: string | undefined) {
         }
         return;
       }
+      const devTestAudiobook = useAppStore.getState().devTestAudiobook;
+      if (__DEV__ && devTestAudiobook?.id === id) {
+        if (!cancelled) {
+          setBook(devTestAudiobook);
+          setLoading(false);
+        }
+        return;
+      }
       const base = getApiBaseUrl();
       if (base && token) {
         setLoading(true);

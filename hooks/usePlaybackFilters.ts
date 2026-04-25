@@ -1,7 +1,7 @@
 import { Audio } from 'expo-av';
 import { useEffect, useRef } from 'react';
-import TrackPlayer, { State, usePlaybackState } from 'react-native-track-player';
 
+import type { AudioProvider } from '../services/audioProviders';
 import type { FilterAction, FilterCategory, MockFilterTag } from '../types/models';
 
 /** Short tone for bleep overlay (main narration is ducked via volume 0). */
@@ -10,20 +10,22 @@ const BLEEP_URI =
 
 type Options = {
   enabledCategories: Record<FilterCategory, boolean>;
-  filterAction: FilterAction;
   tags: MockFilterTag[];
+  audioProvider: AudioProvider | null;
+  isPlaying: boolean;
 };
 
 export function usePlaybackFilters(positionMs: number, options: Options) {
-  const { enabledCategories, filterAction, tags } = options;
-  const playbackState = usePlaybackState();
-  const isPlaying = playbackState.state === State.Playing;
+  const { enabledCategories, tags, audioProvider, isPlaying } =
+    options;
   const insideRef = useRef<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
 
     void (async () => {
+      if (!audioProvider) return;
+
       const applicable = tags.filter((t) => enabledCategories[t.category]);
       const active = applicable.find(
         (t) => positionMs >= t.startMs && positionMs <= t.endMs,
@@ -31,25 +33,25 @@ export function usePlaybackFilters(positionMs: number, options: Options) {
 
       if (!isPlaying) {
         insideRef.current = null;
-        await TrackPlayer.setVolume(1);
+        await audioProvider.setVolume(1);
         return;
       }
 
       if (active) {
-        if (filterAction === 'skip') {
+        if (active.action === 'skip') {
           insideRef.current = null;
-          await TrackPlayer.seekTo(active.endMs / 1000 + 0.05);
-          await TrackPlayer.setVolume(1);
+          await audioProvider.seekTo(active.endMs + 50);
+          await audioProvider.setVolume(1);
           return;
         }
 
-        if (filterAction === 'mute') {
+        if (active.action === 'mute') {
           insideRef.current = active.id;
-          await TrackPlayer.setVolume(0);
+          await audioProvider.setVolume(0);
           return;
         }
 
-        if (filterAction === 'bleep') {
+        if (active.action === 'bleep') {
           if (insideRef.current !== active.id) {
             insideRef.current = active.id;
             try {
@@ -75,13 +77,13 @@ export function usePlaybackFilters(positionMs: number, options: Options) {
               /* ignore */
             }
           }
-          await TrackPlayer.setVolume(0);
+          await audioProvider.setVolume(0);
           return;
         }
       }
 
       insideRef.current = null;
-      await TrackPlayer.setVolume(1);
+      await audioProvider.setVolume(1);
     })();
 
     return () => {
@@ -89,7 +91,7 @@ export function usePlaybackFilters(positionMs: number, options: Options) {
     };
   }, [
     positionMs,
-    filterAction,
+    audioProvider,
     isPlaying,
     tags.map((t) => t.id).join(','),
     enabledCategories.profanity,

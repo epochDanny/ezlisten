@@ -3,15 +3,16 @@ import { useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  ScrollView,
   Pressable,
   StyleSheet,
   Text,
   TextInput,
-  View,
 } from 'react-native';
 
+import { DevApiSettings } from '../../components/DevApiSettings';
 import { colors } from '../../constants/theme';
-import { getApiBaseUrl } from '../../lib/api';
+import { getApiBaseUrl, getApiConnectionHelp } from '../../lib/api';
 import { loginRequest } from '../../lib/authApi';
 import { useAppStore } from '../../stores/useAppStore';
 
@@ -36,7 +37,7 @@ export default function LoginScreen() {
     } catch (e) {
       Alert.alert(
         'Sign in failed',
-        e instanceof Error ? e.message : 'Unknown error',
+        `${e instanceof Error ? e.message : 'Unknown error'}\n\n${getApiConnectionHelp()}`,
       );
     } finally {
       setLoading(false);
@@ -44,7 +45,11 @@ export default function LoginScreen() {
   };
 
   return (
-    <View style={styles.container}>
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={styles.container}
+      keyboardShouldPersistTaps="handled"
+    >
       <Text style={styles.lead}>
         Sign in to sync library and playback when your backend is running. Without
         an API URL, you can still use the local demo library.
@@ -83,14 +88,15 @@ export default function LoginScreen() {
       <Link href="/forgot-password" style={styles.link}>
         <Text style={styles.linkText}>Forgot password</Text>
       </Link>
-    </View>
+      <DevApiSettings />
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.bg },
   container: {
-    flex: 1,
-    backgroundColor: colors.bg,
+    flexGrow: 1,
     padding: 24,
     gap: 12,
     justifyContent: 'center',
